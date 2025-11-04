@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 use std::cmp::{max, min};
 
 #[cfg(feature = "cuda")]
-use std::alloc::{Allocator, AllocError, Layout};
+use std::alloc::{AllocError, Allocator, Layout};
 #[cfg(feature = "cuda")]
 use std::ffi::c_void;
 
@@ -32,18 +32,20 @@ use crate::hash::hash_types::RichField;
 use crate::hash::merkle_tree::{MerkleCap, MerkleTree};
 use crate::iop::challenger::Challenger;
 use crate::plonk::config::{GenericConfig, Hasher};
-use crate::{field, timed};
 use crate::util::reducing::ReducingFactor;
 use crate::util::timing::TimingTree;
 use crate::util::{log2_strict, reverse_bits, reverse_index_bits_in_place, transpose};
+use crate::{field, timed};
 use plonky2_field::packable::Packable;
 
 #[cfg(feature = "cuda")]
 use plonky2_cuda;
 #[cfg(feature = "cuda")]
-use rustacuda::prelude::*;
+use rustacuda::memory::{
+    cuda_free_locked, cuda_malloc_locked, AsyncCopyDestination, DeviceBuffer, DeviceSlice,
+};
 #[cfg(feature = "cuda")]
-use rustacuda::memory::{AsyncCopyDestination, DeviceBuffer, DeviceSlice, cuda_malloc_locked, cuda_free_locked};
+use rustacuda::prelude::*;
 
 /// Four (~64 bit) field elements gives ~128 bit security.
 pub const SALT_SIZE: usize = 4;
@@ -52,7 +54,6 @@ pub const SALT_SIZE: usize = 4;
 pub struct CudaInnerContext {
     pub stream: rustacuda::stream::Stream,
     pub stream2: rustacuda::stream::Stream,
-
 }
 
 #[cfg(feature = "cuda")]
@@ -64,7 +65,6 @@ pub type MyAllocator = alloc::alloc::Global;
 
 #[cfg(feature = "cuda")]
 unsafe impl Allocator for MyAllocator {
-
     fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
         unsafe {
             let raw_ptr = cuda_malloc_locked::<u8>(layout.size()).unwrap();
@@ -82,53 +82,51 @@ unsafe impl Allocator for MyAllocator {
                 cuda_free_locked(ptr.as_ptr()).unwrap();
             }
         }
-
     }
-
 }
-
 
 #[cfg(feature = "cuda")]
 #[repr(C)]
 pub struct CudaInvContext<F: RichField + Extendable<D>, C: GenericConfig<D, F = F>, const D: usize>
 {
     pub inner: CudaInnerContext,
-    pub ext_values_flatten :Arc<Vec<F>>,
-    pub values_flatten     :Arc<Vec<F, MyAllocator>>,
-    pub digests_and_caps_buf :Arc<Vec<<<C as GenericConfig<D>>::Hasher as Hasher<F>>::Hash>>,
+    pub ext_values_flatten: Arc<Vec<F>>,
+    pub values_flatten: Arc<Vec<F, MyAllocator>>,
+    pub digests_and_caps_buf: Arc<Vec<<<C as GenericConfig<D>>::Hasher as Hasher<F>>::Hash>>,
 
-    pub ext_values_flatten2 :Arc<Vec<F>>,
-    pub values_flatten2     :Arc<Vec<F, MyAllocator>>,
-    pub digests_and_caps_buf2 :Arc<Vec<<<C as GenericConfig<D>>::Hasher as Hasher<F>>::Hash>>,
+    pub ext_values_flatten2: Arc<Vec<F>>,
+    pub values_flatten2: Arc<Vec<F, MyAllocator>>,
+    pub digests_and_caps_buf2: Arc<Vec<<<C as GenericConfig<D>>::Hasher as Hasher<F>>::Hash>>,
 
-    pub ext_values_flatten3 :Arc<Vec<F>>,
-    pub values_flatten3     :Arc<Vec<F, MyAllocator>>,
-    pub digests_and_caps_buf3 :Arc<Vec<<<C as GenericConfig<D>>::Hasher as Hasher<F>>::Hash>>,
+    pub ext_values_flatten3: Arc<Vec<F>>,
+    pub values_flatten3: Arc<Vec<F, MyAllocator>>,
+    pub digests_and_caps_buf3: Arc<Vec<<<C as GenericConfig<D>>::Hasher as Hasher<F>>::Hash>>,
 
     // pub values_device: DeviceBuffer::<F>,
     // pub ext_values_device: DeviceBuffer::<F>,
-    pub cache_mem_device: DeviceBuffer::<F>,
+    pub cache_mem_device: DeviceBuffer<F>,
     pub second_stage_offset: usize,
 
-    pub root_table_device: DeviceBuffer::<F>,
-    pub root_table_device2: DeviceBuffer::<F>,
-    pub constants_sigmas_commitment_leaves_device: DeviceBuffer::<F>,
-    pub shift_powers_device: DeviceBuffer::<F>,
-    pub shift_inv_powers_device: DeviceBuffer::<F>,
+    pub root_table_device: DeviceBuffer<F>,
+    pub root_table_device2: DeviceBuffer<F>,
+    pub constants_sigmas_commitment_leaves_device: DeviceBuffer<F>,
+    pub shift_powers_device: DeviceBuffer<F>,
+    pub shift_inv_powers_device: DeviceBuffer<F>,
 
-    pub points_device: DeviceBuffer::<F>,
-    pub z_h_on_coset_evals_device: DeviceBuffer::<F>,
-    pub z_h_on_coset_inverses_device: DeviceBuffer::<F>,
-    pub k_is_device: DeviceBuffer::<F>,
+    pub points_device: DeviceBuffer<F>,
+    pub z_h_on_coset_evals_device: DeviceBuffer<F>,
+    pub z_h_on_coset_inverses_device: DeviceBuffer<F>,
+    pub k_is_device: DeviceBuffer<F>,
 
     pub ctx: Context,
 }
 
 #[cfg(not(feature = "cuda"))]
 #[repr(C)]
-pub struct CudaInvContext<F: RichField + Extendable<D>, C: GenericConfig<D, F = F>, const D: usize> {
-    pub _p : std::marker::PhantomData<F>,
-    pub _c : std::marker::PhantomData<C>,
+pub struct CudaInvContext<F: RichField + Extendable<D>, C: GenericConfig<D, F = F>, const D: usize>
+{
+    pub _p: std::marker::PhantomData<F>,
+    pub _c: std::marker::PhantomData<C>,
 }
 
 /// Represents a FRI oracle, i.e. a batch of polynomials which have been Merklized.
@@ -311,8 +309,7 @@ impl<F: RichField + Extendable<D>, C: GenericConfig<D, F = F>, const D: usize>
         fft_root_table: Option<&FftRootTable<F>>,
         fft_root_table_deg: &Vec<F>,
         ctx: &mut CudaInvContext<F, C, D>,
-    ) -> Self
-    {
+    ) -> Self {
         // let poly_num: usize = values.len();
         // let values_num_per_poly  = values[0].values.len();
 
@@ -325,65 +322,71 @@ impl<F: RichField + Extendable<D>, C: GenericConfig<D, F = F>, const D: usize>
 
         let salt_size = if blinding { SALT_SIZE } else { 0 };
 
-        let lg_n = log2_strict(values_num_per_poly );
+        let lg_n = log2_strict(values_num_per_poly);
         let n_inv = F::inverse_2exp(lg_n);
-        let n_inv_ptr  : *const F = &n_inv;
+        let n_inv_ptr: *const F = &n_inv;
 
         let len_cap = (1 << cap_height);
-        let num_digests = 2 * (values_num_per_poly*(1<<rate_bits) - len_cap);
+        let num_digests = 2 * (values_num_per_poly * (1 << rate_bits) - len_cap);
         let num_digests_and_caps = num_digests + len_cap;
 
-        let values_flatten_len = poly_num*values_num_per_poly;
-        let ext_values_flatten_len = (values_flatten_len+salt_size*values_num_per_poly) * (1<<rate_bits);
+        let values_flatten_len = poly_num * values_num_per_poly;
+        let ext_values_flatten_len =
+            (values_flatten_len + salt_size * values_num_per_poly) * (1 << rate_bits);
         let digests_and_caps_buf_len = num_digests_and_caps;
 
         let pad_extvalues_len = ext_values_flatten_len;
-
 
         let (ext_values_flatten, values_flatten, digests_and_caps_buf);
 
         let is_first_stage;
         let ext_values_device_offset;
-        if values_num_per_poly*poly_num == ctx.values_flatten.len() {
+        if values_num_per_poly * poly_num == ctx.values_flatten.len() {
             println!("in first stage");
             ext_values_flatten = Arc::<Vec<F>>::get_mut(&mut ctx.ext_values_flatten).unwrap();
             values_flatten = Arc::<Vec<F, MyAllocator>>::get_mut(&mut ctx.values_flatten).unwrap();
-            digests_and_caps_buf
-                = Arc::<Vec<<<C as GenericConfig<D>>::Hasher as Hasher<F>>::Hash>>::get_mut(&mut ctx.digests_and_caps_buf).unwrap();
+            digests_and_caps_buf =
+                Arc::<Vec<<<C as GenericConfig<D>>::Hasher as Hasher<F>>::Hash>>::get_mut(
+                    &mut ctx.digests_and_caps_buf,
+                )
+                .unwrap();
             ext_values_device_offset = 0;
             is_first_stage = true;
         } else {
-        // } else if values_num_per_poly*poly_num == ctx.values_flatten2.len() {
+            // } else if values_num_per_poly*poly_num == ctx.values_flatten2.len() {
             println!("in second stage");
             ext_values_flatten = Arc::<Vec<F>>::get_mut(&mut ctx.ext_values_flatten2).unwrap();
-            values_flatten     = Arc::<Vec<F, MyAllocator>>::get_mut(&mut ctx.values_flatten2).unwrap();
-            digests_and_caps_buf
-                =  Arc::<Vec<<<C as GenericConfig<D>>::Hasher as Hasher<F>>::Hash>>::get_mut(&mut ctx.digests_and_caps_buf2).unwrap();
+            values_flatten = Arc::<Vec<F, MyAllocator>>::get_mut(&mut ctx.values_flatten2).unwrap();
+            digests_and_caps_buf =
+                Arc::<Vec<<<C as GenericConfig<D>>::Hasher as Hasher<F>>::Hash>>::get_mut(
+                    &mut ctx.digests_and_caps_buf2,
+                )
+                .unwrap();
             ext_values_device_offset = ctx.second_stage_offset;
             is_first_stage = false;
         }
 
         // let (values_device, ext_values_device) =
         //     ctx.cache_mem_device.split_at_mut(ext_values_device_offset).1.split_at_mut(values_flatten_len);
-        let values_device =  ctx.cache_mem_device.split_at_mut(ext_values_device_offset).1;
+        let values_device = ctx
+            .cache_mem_device
+            .split_at_mut(ext_values_device_offset)
+            .1;
 
         // let values_device = &mut ctx.cache_mem_device[0..values_flatten_len];
         // let ext_values_device = &mut ctx.cache_mem_device[values_flatten_len..];
-        let root_table_device = & ctx.root_table_device;
-        let root_table_device2 = & ctx.root_table_device2;
-        let shift_powers_device = & ctx.shift_powers_device;
+        let root_table_device = &ctx.root_table_device;
+        let root_table_device2 = &ctx.root_table_device2;
+        let shift_powers_device = &ctx.shift_powers_device;
 
-        timed!(
-            timing,
-            "copy values",
-            unsafe {
-                transmute::<&mut DeviceSlice<F>, &mut DeviceSlice<u64>>(&mut values_device[0..values_flatten_len]).async_copy_from(
-                    transmute::<&Vec<F>, &Vec<u64>>(values),
-                    &ctx.inner.stream
-                ).unwrap();
-                ctx.inner.stream.synchronize().unwrap();
-            }
-        );
+        timed!(timing, "copy values", unsafe {
+            transmute::<&mut DeviceSlice<F>, &mut DeviceSlice<u64>>(
+                &mut values_device[0..values_flatten_len],
+            )
+            .async_copy_from(transmute::<&Vec<F>, &Vec<u64>>(values), &ctx.inner.stream)
+            .unwrap();
+            ctx.inner.stream.synchronize().unwrap();
+        });
         // unsafe {
         //     let ctx_ptr :*mut CudaInnerContext = &mut ctx.inner;
         //     timed!(
@@ -410,80 +413,95 @@ impl<F: RichField + Extendable<D>, C: GenericConfig<D, F = F>, const D: usize>
         // }
 
         unsafe {
-            let ctx_ptr :*mut CudaInnerContext = &mut ctx.inner;
-            timed!(
-                timing,
-                "FFT + build Merkle tree + transpose with gpu",
-                {
-                    plonky2_cuda::ifft(
-                        values_device.as_mut_ptr() as *mut u64,
-                        poly_num as i32, values_num_per_poly as i32,
-                        lg_n as i32,
-                        root_table_device.as_ptr() as *const u64,
-                        n_inv_ptr as *const u64,
-                        ctx_ptr as *mut core::ffi::c_void,
-                    );
+            let ctx_ptr: *mut CudaInnerContext = &mut ctx.inner;
+            timed!(timing, "FFT + build Merkle tree + transpose with gpu", {
+                plonky2_cuda::ifft(
+                    values_device.as_mut_ptr() as *mut u64,
+                    poly_num as i32,
+                    values_num_per_poly as i32,
+                    lg_n as i32,
+                    root_table_device.as_ptr() as *const u64,
+                    n_inv_ptr as *const u64,
+                    ctx_ptr as *mut core::ffi::c_void,
+                );
 
-                    unsafe {
-                        transmute::<&DeviceSlice<F>, &DeviceSlice<u64>>(&values_device[0..values_flatten_len]).async_copy_to(
-                        transmute::<&mut Vec<F, MyAllocator>, &mut Vec<u64>>(values_flatten),
-                        &ctx.inner.stream2).unwrap();
-                    }
-
-                    plonky2_cuda::merkle_tree_from_coeffs(
-                        values_device.as_mut_ptr() as *mut u64,
-                        values_device.as_mut_ptr() as *mut u64,
-                        poly_num as i32, values_num_per_poly as i32,
-                        lg_n as i32,
-                        root_table_device.as_ptr() as *const u64,
-                        root_table_device2.as_ptr() as *const u64,
-                        shift_powers_device.as_ptr() as *const u64,
-                        rate_bits as i32,
-                        salt_size as i32,
-                        cap_height as i32,
-                        pad_extvalues_len as i32,
-                        ctx_ptr as *mut core::ffi::c_void,
-                    );
-                }
-            );
-        }
-        timed!(
-            timing,
-            "copy result",
-            {
-                let mut alllen = ext_values_flatten_len;
-                assert!(ext_values_flatten.len() == ext_values_flatten_len);
-
-                // if is_first_stage
-                // {
-                //     unsafe {
-                //         transmute::<&DeviceSlice<F>, &DeviceSlice<u64>>(&values_device[0..alllen]).async_copy_to(
-                //         transmute::<&mut Vec<F>, &mut Vec<u64>>(ext_values_flatten),
-                //         &ctx.inner.stream).unwrap();
-                //         ctx.inner.stream.synchronize().unwrap();
-                //     }
-                // }
-
-                alllen += pad_extvalues_len;
-
-                let len_with_F = digests_and_caps_buf_len*4;
-                let fs= unsafe { mem::transmute::<&mut Vec<_>, &mut Vec<F>>(digests_and_caps_buf) };
-
-                unsafe {  fs.set_len(len_with_F);}
-                println!("alllen: {}, digest_and_cap_buf_len: {}, diglen: {}", alllen, len_with_F, digests_and_caps_buf_len);
                 unsafe {
-                    transmute::<&DeviceSlice<F>, &DeviceSlice<u64>>(&values_device[alllen..alllen+len_with_F]).async_copy_to(
-                    transmute::<&mut Vec<F>, &mut Vec<u64>>(fs),
-                    &ctx.inner.stream).unwrap();
-                    ctx.inner.stream.synchronize().unwrap();
+                    transmute::<&DeviceSlice<F>, &DeviceSlice<u64>>(
+                        &values_device[0..values_flatten_len],
+                    )
+                    .async_copy_to(
+                        transmute::<&mut Vec<F, MyAllocator>, &mut Vec<u64>>(values_flatten),
+                        &ctx.inner.stream2,
+                    )
+                    .unwrap();
                 }
 
-                unsafe {  fs.set_len(len_with_F / 4);}
+                plonky2_cuda::merkle_tree_from_coeffs(
+                    values_device.as_mut_ptr() as *mut u64,
+                    values_device.as_mut_ptr() as *mut u64,
+                    poly_num as i32,
+                    values_num_per_poly as i32,
+                    lg_n as i32,
+                    root_table_device.as_ptr() as *const u64,
+                    root_table_device2.as_ptr() as *const u64,
+                    shift_powers_device.as_ptr() as *const u64,
+                    rate_bits as i32,
+                    salt_size as i32,
+                    cap_height as i32,
+                    pad_extvalues_len as i32,
+                    ctx_ptr as *mut core::ffi::c_void,
+                );
+            });
+        }
+        timed!(timing, "copy result", {
+            let mut alllen = ext_values_flatten_len;
+            assert!(ext_values_flatten.len() == ext_values_flatten_len);
+
+            // if is_first_stage
+            // {
+            //     unsafe {
+            //         transmute::<&DeviceSlice<F>, &DeviceSlice<u64>>(&values_device[0..alllen]).async_copy_to(
+            //         transmute::<&mut Vec<F>, &mut Vec<u64>>(ext_values_flatten),
+            //         &ctx.inner.stream).unwrap();
+            //         ctx.inner.stream.synchronize().unwrap();
+            //     }
+            // }
+
+            alllen += pad_extvalues_len;
+
+            let len_with_F = digests_and_caps_buf_len * 4;
+            let fs = unsafe { mem::transmute::<&mut Vec<_>, &mut Vec<F>>(digests_and_caps_buf) };
+
+            unsafe {
+                fs.set_len(len_with_F);
+            }
+            println!(
+                "alllen: {}, digest_and_cap_buf_len: {}, diglen: {}",
+                alllen, len_with_F, digests_and_caps_buf_len
+            );
+            unsafe {
+                transmute::<&DeviceSlice<F>, &DeviceSlice<u64>>(
+                    &values_device[alllen..alllen + len_with_F],
+                )
+                .async_copy_to(
+                    transmute::<&mut Vec<F>, &mut Vec<u64>>(fs),
+                    &ctx.inner.stream,
+                )
+                .unwrap();
+                ctx.inner.stream.synchronize().unwrap();
             }
 
-        );
+            unsafe {
+                fs.set_len(len_with_F / 4);
+            }
+        });
 
-        let coeffs = values_flatten.par_chunks(values_num_per_poly).map(|chunk|PolynomialCoeffs{coeffs: chunk.to_vec()}).collect::<Vec<_>>();
+        let coeffs = values_flatten
+            .par_chunks(values_num_per_poly)
+            .map(|chunk| PolynomialCoeffs {
+                coeffs: chunk.to_vec(),
+            })
+            .collect::<Vec<_>>();
 
         // let lde_values = ext_values_flatten
         //     .chunks(values_num_per_poly * (1 << rate_bits)).map(|chunk| chunk.to_vec()).collect::<Vec<_>>();
@@ -509,14 +527,14 @@ impl<F: RichField + Extendable<D>, C: GenericConfig<D, F = F>, const D: usize>
                 ctx_ext_values_flatten = ctx.ext_values_flatten.clone();
                 ctx_digests_and_caps_buf = ctx.digests_and_caps_buf.clone();
             } else {
-            // } else if values_num_per_poly*poly_num == ctx.values_flatten2.len() {
-                ctx_ext_values_flatten   =  ctx.ext_values_flatten2.clone();
-                ctx_digests_and_caps_buf =  ctx.digests_and_caps_buf2.clone();
+                // } else if values_num_per_poly*poly_num == ctx.values_flatten2.len() {
+                ctx_ext_values_flatten = ctx.ext_values_flatten2.clone();
+                ctx_digests_and_caps_buf = ctx.digests_and_caps_buf2.clone();
             }
 
-            let mut my_leaves_dev_offset= 0;
+            let mut my_leaves_dev_offset = 0;
             // if !is_first_stage {
-                my_leaves_dev_offset = ext_values_device_offset as isize;
+            my_leaves_dev_offset = ext_values_device_offset as isize;
             // }
             let ctx_ext_values_flatten_len = ctx_ext_values_flatten.len();
             let merkle_tree = MerkleTree {
@@ -524,13 +542,14 @@ impl<F: RichField + Extendable<D>, C: GenericConfig<D, F = F>, const D: usize>
                 // leaves,
                 // digests: digests_and_caps_buf[0..num_digests].to_vec(),
                 digests: vec![],
-                cap: MerkleCap(ctx_digests_and_caps_buf[num_digests..num_digests_and_caps].to_vec()),
-                my_leaf_len: poly_num+salt_size,
+                cap: MerkleCap(
+                    ctx_digests_and_caps_buf[num_digests..num_digests_and_caps].to_vec(),
+                ),
+                my_leaf_len: poly_num + salt_size,
                 my_leaves: ctx_ext_values_flatten,
                 my_leaves_len: ctx_ext_values_flatten_len,
                 my_leaves_dev_offset,
                 my_digests: ctx_digests_and_caps_buf,
-
             };
 
             // for (idx, h) in merkle_tree.digests.iter().enumerate() {
@@ -578,8 +597,7 @@ impl<F: RichField + Extendable<D>, C: GenericConfig<D, F = F>, const D: usize>
         cap_height: usize,
         timing: &mut TimingTree,
         ctx: &mut CudaInvContext<F, C, D>,
-    ) -> Self
-    {
+    ) -> Self {
         // let poly_num: usize = values.len();
         // let values_num_per_poly  = values[0].values.len();
 
@@ -592,110 +610,133 @@ impl<F: RichField + Extendable<D>, C: GenericConfig<D, F = F>, const D: usize>
 
         let salt_size = if blinding { SALT_SIZE } else { 0 };
 
-        let lg_n = log2_strict(values_num_per_poly );
+        let lg_n = log2_strict(values_num_per_poly);
         let n_inv = F::inverse_2exp(lg_n);
-        let n_inv_ptr  : *const F = &n_inv;
+        let n_inv_ptr: *const F = &n_inv;
 
         let len_cap = (1 << cap_height);
-        let num_digests = 2 * (values_num_per_poly*(1<<rate_bits) - len_cap);
+        let num_digests = 2 * (values_num_per_poly * (1 << rate_bits) - len_cap);
         let num_digests_and_caps = num_digests + len_cap;
 
-        let values_flatten_len = poly_num*values_num_per_poly;
-        let ext_values_flatten_len = (values_flatten_len+salt_size*values_num_per_poly) * (1<<rate_bits);
+        let values_flatten_len = poly_num * values_num_per_poly;
+        let ext_values_flatten_len =
+            (values_flatten_len + salt_size * values_num_per_poly) * (1 << rate_bits);
         let digests_and_caps_buf_len = num_digests_and_caps;
 
         let pad_extvalues_len = ext_values_flatten_len;
 
-        let values_flatten     = Arc::<Vec<F, MyAllocator>>::get_mut(&mut ctx.values_flatten3).unwrap();
+        let values_flatten = Arc::<Vec<F, MyAllocator>>::get_mut(&mut ctx.values_flatten3).unwrap();
         let ext_values_flatten = Arc::<Vec<F>>::get_mut(&mut ctx.ext_values_flatten3).unwrap();
-        let digests_and_caps_buf
-            = Arc::<Vec<<<C as GenericConfig<D>>::Hasher as Hasher<F>>::Hash>>::get_mut(&mut ctx.digests_and_caps_buf3).unwrap();
+        let digests_and_caps_buf =
+            Arc::<Vec<<<C as GenericConfig<D>>::Hasher as Hasher<F>>::Hash>>::get_mut(
+                &mut ctx.digests_and_caps_buf3,
+            )
+            .unwrap();
 
-        println!("hello asdf, cache: {}, quotient offset: {}, values: {}", ctx.cache_mem_device.len(), quotient_polys_offset, values_flatten_len);
-        let values_device =  ctx.cache_mem_device.split_at_mut(quotient_polys_offset).1;
+        println!(
+            "hello asdf, cache: {}, quotient offset: {}, values: {}",
+            ctx.cache_mem_device.len(),
+            quotient_polys_offset,
+            values_flatten_len
+        );
+        let values_device = ctx.cache_mem_device.split_at_mut(quotient_polys_offset).1;
         println!("bye   asdf");
 
         // let values_device = &mut ctx.cache_mem_device[0..values_flatten_len];
         // let ext_values_device = &mut ctx.cache_mem_device[values_flatten_len..];
-        let root_table_device = & ctx.root_table_device;
-        let root_table_device2 = & ctx.root_table_device2;
-        let shift_powers_device = & ctx.shift_powers_device;
+        let root_table_device = &ctx.root_table_device;
+        let root_table_device2 = &ctx.root_table_device2;
+        let shift_powers_device = &ctx.shift_powers_device;
 
         unsafe {
-            let ctx_ptr :*mut CudaInnerContext = &mut ctx.inner;
-            timed!(
-                timing,
-                "FFT + build Merkle tree + transpose with gpu",
-                {
-                    unsafe {
-                        transmute::<&DeviceSlice<F>, &DeviceSlice<u64>>(&values_device[0..values_flatten_len]).async_copy_to(
-                        transmute::<&mut Vec<F, MyAllocator>, &mut Vec<u64>>(values_flatten),
-                        &ctx.inner.stream2).unwrap();
-                    }
-
-                    plonky2_cuda::merkle_tree_from_coeffs(
-                        values_device.as_mut_ptr() as *mut u64,
-                        values_device.as_mut_ptr() as *mut u64,
-                        poly_num as i32, values_num_per_poly as i32,
-                        lg_n as i32,
-                        root_table_device.as_ptr() as *const u64,
-                        root_table_device2.as_ptr() as *const u64,
-                        shift_powers_device.as_ptr() as *const u64,
-                        rate_bits as i32,
-                        salt_size as i32,
-                        cap_height as i32,
-                        pad_extvalues_len as i32,
-                        ctx_ptr as *mut core::ffi::c_void,
-                    );
-                }
-            );
-        }
-        timed!(
-            timing,
-            "copy result",
-            {
-                // let alllen = values_flatten_len;
-                //
-                // unsafe {
-                //     transmute::<&DeviceSlice<F>, &DeviceSlice<u64>>(&values_device[0..values_flatten_len]).async_copy_to(
-                //     transmute::<&mut Vec<F>, &mut Vec<u64>>(values_flatten),
-                //     &ctx.inner.stream).unwrap();
-                //     ctx.inner.stream.synchronize().unwrap();
-                // }
-
-                let mut alllen = ext_values_flatten_len;
-                assert!(ext_values_flatten.len() == ext_values_flatten_len);
-
-                // if isFirstStage
-                // {
-                //     unsafe {
-                //         transmute::<&DeviceSlice<F>, &DeviceSlice<u64>>(&values_device[0..alllen]).async_copy_to(
-                //         transmute::<&mut Vec<F>, &mut Vec<u64>>(ext_values_flatten),
-                //         &ctx.inner.stream).unwrap();
-                //         ctx.inner.stream.synchronize().unwrap();
-                //     }
-                // }
-
-                alllen += pad_extvalues_len;
-
-                let len_with_F = digests_and_caps_buf_len*4;
-                let fs= unsafe { mem::transmute::<&mut Vec<_>, &mut Vec<F>>(digests_and_caps_buf) };
-
-                unsafe {  fs.set_len(len_with_F);}
-                println!("alllen: {}, digest_and_cap_buf_len: {}, diglen: {}", alllen, len_with_F, digests_and_caps_buf_len);
+            let ctx_ptr: *mut CudaInnerContext = &mut ctx.inner;
+            timed!(timing, "FFT + build Merkle tree + transpose with gpu", {
                 unsafe {
-                    transmute::<&DeviceSlice<F>, &DeviceSlice<u64>>(&values_device[alllen..alllen+len_with_F]).async_copy_to(
-                    transmute::<&mut Vec<F>, &mut Vec<u64>>(fs),
-                    &ctx.inner.stream).unwrap();
-                    ctx.inner.stream.synchronize().unwrap();
+                    transmute::<&DeviceSlice<F>, &DeviceSlice<u64>>(
+                        &values_device[0..values_flatten_len],
+                    )
+                    .async_copy_to(
+                        transmute::<&mut Vec<F, MyAllocator>, &mut Vec<u64>>(values_flatten),
+                        &ctx.inner.stream2,
+                    )
+                    .unwrap();
                 }
 
-                unsafe {  fs.set_len(len_with_F / 4);}
+                plonky2_cuda::merkle_tree_from_coeffs(
+                    values_device.as_mut_ptr() as *mut u64,
+                    values_device.as_mut_ptr() as *mut u64,
+                    poly_num as i32,
+                    values_num_per_poly as i32,
+                    lg_n as i32,
+                    root_table_device.as_ptr() as *const u64,
+                    root_table_device2.as_ptr() as *const u64,
+                    shift_powers_device.as_ptr() as *const u64,
+                    rate_bits as i32,
+                    salt_size as i32,
+                    cap_height as i32,
+                    pad_extvalues_len as i32,
+                    ctx_ptr as *mut core::ffi::c_void,
+                );
+            });
+        }
+        timed!(timing, "copy result", {
+            // let alllen = values_flatten_len;
+            //
+            // unsafe {
+            //     transmute::<&DeviceSlice<F>, &DeviceSlice<u64>>(&values_device[0..values_flatten_len]).async_copy_to(
+            //     transmute::<&mut Vec<F>, &mut Vec<u64>>(values_flatten),
+            //     &ctx.inner.stream).unwrap();
+            //     ctx.inner.stream.synchronize().unwrap();
+            // }
+
+            let mut alllen = ext_values_flatten_len;
+            assert!(ext_values_flatten.len() == ext_values_flatten_len);
+
+            // if isFirstStage
+            // {
+            //     unsafe {
+            //         transmute::<&DeviceSlice<F>, &DeviceSlice<u64>>(&values_device[0..alllen]).async_copy_to(
+            //         transmute::<&mut Vec<F>, &mut Vec<u64>>(ext_values_flatten),
+            //         &ctx.inner.stream).unwrap();
+            //         ctx.inner.stream.synchronize().unwrap();
+            //     }
+            // }
+
+            alllen += pad_extvalues_len;
+
+            let len_with_F = digests_and_caps_buf_len * 4;
+            let fs = unsafe { mem::transmute::<&mut Vec<_>, &mut Vec<F>>(digests_and_caps_buf) };
+
+            unsafe {
+                fs.set_len(len_with_F);
+            }
+            println!(
+                "alllen: {}, digest_and_cap_buf_len: {}, diglen: {}",
+                alllen, len_with_F, digests_and_caps_buf_len
+            );
+            unsafe {
+                transmute::<&DeviceSlice<F>, &DeviceSlice<u64>>(
+                    &values_device[alllen..alllen + len_with_F],
+                )
+                .async_copy_to(
+                    transmute::<&mut Vec<F>, &mut Vec<u64>>(fs),
+                    &ctx.inner.stream,
+                )
+                .unwrap();
+                ctx.inner.stream.synchronize().unwrap();
             }
 
-        );
+            unsafe {
+                fs.set_len(len_with_F / 4);
+            }
+        });
 
-        let coeffs = values_flatten.par_chunks(values_num_per_poly).map(|chunk|PolynomialCoeffs{coeffs: chunk.to_vec()}).collect::<Vec<_>>();
+        let coeffs = values_flatten
+            .par_chunks(values_num_per_poly)
+            .map(|chunk| PolynomialCoeffs {
+                coeffs: chunk.to_vec(),
+            })
+            .collect::<Vec<_>>();
 
         {
             let polynomials = coeffs;
@@ -703,7 +744,7 @@ impl<F: RichField + Extendable<D>, C: GenericConfig<D, F = F>, const D: usize>
             // let ctx_ext_values_flatten :Arc<Vec<F>> = Arc::new(vec![]);
             let ctx_digests_and_caps_buf = ctx.digests_and_caps_buf3.clone();
 
-            let mut my_leaves_dev_offset= quotient_polys_offset as isize;
+            let mut my_leaves_dev_offset = quotient_polys_offset as isize;
 
             let ctx_ext_values_flatten_len = ext_values_flatten_len;
             let merkle_tree = MerkleTree {
@@ -711,13 +752,14 @@ impl<F: RichField + Extendable<D>, C: GenericConfig<D, F = F>, const D: usize>
                 // leaves,
                 // digests: digests_and_caps_buf[0..num_digests].to_vec(),
                 digests: vec![],
-                cap: MerkleCap(ctx_digests_and_caps_buf[num_digests..num_digests_and_caps].to_vec()),
-                my_leaf_len: poly_num+salt_size,
+                cap: MerkleCap(
+                    ctx_digests_and_caps_buf[num_digests..num_digests_and_caps].to_vec(),
+                ),
+                my_leaf_len: poly_num + salt_size,
                 my_leaves: ctx_ext_values_flatten,
                 my_leaves_len: ctx_ext_values_flatten_len,
                 my_leaves_dev_offset,
                 my_digests: ctx_digests_and_caps_buf,
-
             };
 
             Self {
@@ -777,22 +819,32 @@ impl<F: RichField + Extendable<D>, C: GenericConfig<D, F = F>, const D: usize>
         //
         // });
 
-
-        if false
-        {
+        if false {
             let poly = values[4].clone();
             let n = poly.len();
             let lg_n = log2_strict(n);
             let n_inv = F::inverse_2exp(lg_n);
 
             let PolynomialValues { values: mut buffer } = poly;
-            println!("buf1: {}",
-                     unsafe { std::mem::transmute::<&Vec<F>, &Vec<u64>>(&buffer) }.iter().take(8).map(|&u| format!("{:016X}", u)).collect::<Vec<String>>().join(", ")
+            println!(
+                "buf1: {}",
+                unsafe { std::mem::transmute::<&Vec<F>, &Vec<u64>>(&buffer) }
+                    .iter()
+                    .take(8)
+                    .map(|&u| format!("{:016X}", u))
+                    .collect::<Vec<String>>()
+                    .join(", ")
             );
 
-            reverse_index_bits_in_place(& mut buffer);
-            println!("buf2: {}",
-                     unsafe { std::mem::transmute::<&Vec<F>, &Vec<u64>>(&buffer) }.iter().take(8).map(|&u| format!("{:016X}", u)).collect::<Vec<String>>().join(", ")
+            reverse_index_bits_in_place(&mut buffer);
+            println!(
+                "buf2: {}",
+                unsafe { std::mem::transmute::<&Vec<F>, &Vec<u64>>(&buffer) }
+                    .iter()
+                    .take(8)
+                    .map(|&u| format!("{:016X}", u))
+                    .collect::<Vec<String>>()
+                    .join(", ")
             );
 
             {
@@ -829,7 +881,8 @@ impl<F: RichField + Extendable<D>, C: GenericConfig<D, F = F>, const D: usize>
                             // appropriate shuffling and is its own inverse.
                             let (u, v) = packed_values[k].interleave(packed_values[k + 1], half_m);
                             let t = omega * v;
-                            (packed_values[k], packed_values[k + 1]) = (u + t).interleave(u - t, half_m);
+                            (packed_values[k], packed_values[k + 1]) =
+                                (u + t).interleave(u - t, half_m);
                         }
                     }
                 }
@@ -857,22 +910,25 @@ impl<F: RichField + Extendable<D>, C: GenericConfig<D, F = F>, const D: usize>
                     }
                     print!("buf5 lg_half_m:{}: ", lg_half_m);
                     for i in 0..8 {
-                        let res = unsafe{std::mem::transmute::<&_, &u64>(&packed_values[i])};
+                        let res = unsafe { std::mem::transmute::<&_, &u64>(&packed_values[i]) };
                         print!("{:016X}, ", res);
                     }
                     println!();
-
                 }
 
                 // fft_classic(buffer, 0, computed_root_table);
-
             }
             // field::fft::fft_dispatch(&mut buffer, None, None);
 
-            println!("buf3: {}",
-                     unsafe { std::mem::transmute::<&Vec<F>, &Vec<u64>>(&buffer) }.iter().take(8).map(|&u| format!("{:016X}", u)).collect::<Vec<String>>().join(", ")
+            println!(
+                "buf3: {}",
+                unsafe { std::mem::transmute::<&Vec<F>, &Vec<u64>>(&buffer) }
+                    .iter()
+                    .take(8)
+                    .map(|&u| format!("{:016X}", u))
+                    .collect::<Vec<String>>()
+                    .join(", ")
             );
-
 
             // We reverse all values except the first, and divide each by n.
             buffer[0] *= n_inv;
@@ -884,8 +940,14 @@ impl<F: RichField + Extendable<D>, C: GenericConfig<D, F = F>, const D: usize>
                 buffer[i] = coeffs_i;
                 buffer[j] = coeffs_j;
             }
-            println!("buf4: {}",
-                     unsafe { std::mem::transmute::<&Vec<F>, &Vec<u64>>(&buffer) }.iter().take(8).map(|&u| format!("{:016X}", u)).collect::<Vec<String>>().join(", ")
+            println!(
+                "buf4: {}",
+                unsafe { std::mem::transmute::<&Vec<F>, &Vec<u64>>(&buffer) }
+                    .iter()
+                    .take(8)
+                    .map(|&u| format!("{:016X}", u))
+                    .collect::<Vec<String>>()
+                    .join(", ")
             );
 
             exit(0);
@@ -903,7 +965,10 @@ impl<F: RichField + Extendable<D>, C: GenericConfig<D, F = F>, const D: usize>
             //     });
             //     v.ifft()
             // }).collect::<Vec<_>>()
-            values.into_par_iter().map(|v| plonky2_field::fft::ifft_with_options(v, None, None)).collect::<Vec<_>>()
+            values
+                .into_par_iter()
+                .map(|v| plonky2_field::fft::ifft_with_options(v, None, None))
+                .collect::<Vec<_>>()
         );
 
         // println!("buf4: {}",
@@ -974,7 +1039,11 @@ impl<F: RichField + Extendable<D>, C: GenericConfig<D, F = F>, const D: usize>
         //         }
         // }
 
-        timed!(timing, "reverse index bits", reverse_index_bits_in_place(&mut leaves));
+        timed!(
+            timing,
+            "reverse index bits",
+            reverse_index_bits_in_place(&mut leaves)
+        );
         // if polynomials.len() == 20 {
         //     unsafe
         //         {
@@ -989,7 +1058,6 @@ impl<F: RichField + Extendable<D>, C: GenericConfig<D, F = F>, const D: usize>
             "build Merkle tree",
             MerkleTree::new(leaves, cap_height)
         );
-
 
         Self {
             polynomials,
@@ -1031,12 +1099,13 @@ impl<F: RichField + Extendable<D>, C: GenericConfig<D, F = F>, const D: usize>
     /// Fetches LDE values at the `index * step`th point.
     pub fn get_lde_values(&self, index: usize, step: usize) -> &[F] {
         let index = index * step;
-            let index = reverse_bits(index, self.degree_log + self.rate_bits);
+        let index = reverse_bits(index, self.degree_log + self.rate_bits);
         let slice = {
             if self.merkle_tree.my_leaves.is_empty() {
                 self.merkle_tree.leaves[index].as_slice()
             } else {
-                &self.merkle_tree.my_leaves[index*self.merkle_tree.my_leaf_len .. (index+1)*self.merkle_tree.my_leaf_len]
+                &self.merkle_tree.my_leaves[index * self.merkle_tree.my_leaf_len
+                    ..(index + 1) * self.merkle_tree.my_leaf_len]
             }
         };
         &slice[..slice.len() - if self.blinding { SALT_SIZE } else { 0 }]
@@ -1115,23 +1184,28 @@ impl<F: RichField + Extendable<D>, C: GenericConfig<D, F = F>, const D: usize>
             &format!("perform final FFT {}", lde_final_poly.len()),
             lde_final_poly.coset_fft(F::coset_shift().into())
         );
-        println!("lde_final_poly len:{}, lde_final_values len: {}", lde_final_poly.len(), lde_final_values.len());
+        println!(
+            "lde_final_poly len:{}, lde_final_values len: {}",
+            lde_final_poly.len(),
+            lde_final_values.len()
+        );
 
         let fri_proof = timed!(
             timing,
             "compute fri proof",
             fri_proof::<F, C, D>(
-            &oracles
-                .par_iter()
-                .map(|c| &c.merkle_tree)
-                .collect::<Vec<_>>(),
-            lde_final_poly,
-            lde_final_values,
-            challenger,
-            fri_params,
-            timing,
-            ctx,
-        ));
+                &oracles
+                    .par_iter()
+                    .map(|c| &c.merkle_tree)
+                    .collect::<Vec<_>>(),
+                lde_final_poly,
+                lde_final_values,
+                challenger,
+                fri_params,
+                timing,
+                ctx,
+            )
+        );
 
         fri_proof
     }
